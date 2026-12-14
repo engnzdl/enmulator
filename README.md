@@ -24,12 +24,16 @@
 </p>
 
 <p align="center">
-  <img src="screenshots/1-main.png" alt="Main Window" width="45%">
-  <img src="screenshots/2-create-device-step-1.png" alt="Create Device" width="45%">
+  <a href="screenshots/1-main.png"><img src="screenshots/1-main.png" alt="Running device overview with CPU and memory usage" width="100%"></a>
+  <br><em>Enmulator 1.0.0 release candidate with sample devices and SDK data.</em>
 </p>
 <p align="center">
-  <img src="screenshots/3-create-device-step-2.png" alt="System Image" width="45%">
-  <img src="screenshots/4-settings.png" alt="Settings" width="45%">
+  <a href="screenshots/2-create-device-step-1.png"><img src="screenshots/2-create-device-step-1.png" alt="Selecting a Pixel 8 Pro profile" width="49%"></a>
+  <a href="screenshots/3-create-device-step-2.png"><img src="screenshots/3-create-device-step-2.png" alt="Selecting the Android 14 ARM64 system image" width="49%"></a>
+</p>
+<p align="center">
+  <a href="screenshots/5-manage.png"><img src="screenshots/5-manage.png" alt="Device hardware settings, backups and snapshots" width="49%"></a>
+  <a href="screenshots/4-settings.png"><img src="screenshots/4-settings.png" alt="Android SDK path and default device settings" width="49%"></a>
 </p>
 
 <p align="center">Create, manage, and fully customize Android Virtual Devices with a premium desktop UI.<br>Built with Tauri 2 + React + Rust. No Android Studio required.</p>
@@ -140,7 +144,7 @@ Additional spoofing via ADB root only — no Xposed/Magisk modules needed:
 - **🧲 Magisk Root** — patch the system image's ramdisk.img with Magisk via bundled rootAVD script. Device must be stopped.
 - **📦 Install Magisk App** — installs Magisk Manager APK from bundled Magisk.zip onto running device after root patching.
 - **🕶️ Hide Root** — configure Magisk DenyList (+ Zygisk) and install NoHello to hide root and Zygisk traces from Google Play Services, Play Store, GSF and chosen packages. Reboot required for enforcement.
-- **📸 Screenshot** — capture a PNG screenshot of the running device (saved to the temp dir).
+- **📸 Screenshot** — capture a PNG screenshot of the running device (saved in the app’s `captures` folder and listed under **Captures**).
 - **🛡️ Bypass Detection** — patches `/system/build.prop` directly when System RW is active (`ro.debuggable=0`, `ro.secure=1`, `ro.build.tags=release-keys` etc.). Requires ADB Root + System RW.
 - **ADB Serial** — shows `emulator-{port}` string when device is running for quick `adb -s` access.
 
@@ -297,6 +301,8 @@ npm run tauri dev
 ```
 
 ### First Launch
+
+**Using the standalone Android command-line tools?** If you extracted the archive to `~/Documents/cmdline-tools/bin`, open **Workspace → Install command-line tools from folder**. Choose `~/Documents/cmdline-tools` (contains `bin` and `lib`) as the source and `~/Documents` as the SDK root. Enmulator copies the tools into `cmdline-tools/latest` and keeps the originals. Install **platform-tools** and **emulator** in Workspace before creating a device.
 
 1. The app auto-detects your Android SDK (`ANDROID_HOME` / `ANDROID_SDK_ROOT` / platform default paths). If not found → Settings ⚙ → SDK Path → Browse.
 2. Click **+ New Device** → pick a device profile (optional, sets resolution/DPI/identity) → select system image → **Create Device**. Missing images are downloaded automatically.
