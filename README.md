@@ -1,7 +1,7 @@
 <p align="center">
   <img src="https://img.shields.io/badge/platform-macOS%20%7C%20Windows%20%7C%20Linux-lightgrey?style=for-the-badge" alt="Platform">
   <img src="https://img.shields.io/badge/built%20with-Tauri%202-ffc131?style=for-the-badge&logo=tauri" alt="Tauri">
-  <img src="https://img.shields.io/badge/rust-1.75%2B-orange?style=for-the-badge&logo=rust" alt="Rust">
+  <img src="https://img.shields.io/badge/rust-stable-orange?style=for-the-badge&logo=rust" alt="Rust">
   <img src="https://img.shields.io/badge/license-GPLv3-blue?style=for-the-badge" alt="License">
 </p>
 
@@ -11,6 +11,9 @@
 </p>
 
 <h1 align="center">Enmulator</h1>
+
+**1.0.0 release candidate · 2026-12-14** — [Migration, usage, validation and packaging](V1.md) · [OpenAPI](openapi.json). Download links refer to the latest published release.
+
 <p align="center"><strong>Cross-Platform Android Emulator Manager</strong></p>
 
 <p align="center">
@@ -67,10 +70,10 @@ Managing Android emulators via command line is tedious. Android Studio is heavy 
 ### Device Management
 
 - **Create** — 2-step wizard: pick a fingerprint profile + system image. Auto-downloads missing images. Auto-generated random device name.
-- **Start / Stop** — cold boot (no snapshot save/load). Detects manual emulator closes via 5s polling.
+- **Start / Stop** — cold boot with backend process tracking, ADB readiness checks and reconnection.
 - **Clone** — copies AVD directory, registers the clone with avdmanager, excludes snapshots.
 - **Delete** — stops the emulator if running, unregisters from avdmanager, removes AVD data.
-- **Batch** — multi-select mode: start, stop, delete, install APK across multiple devices simultaneously.
+- **Batch** — multi-select mode: queue start, stop, clone, delete or APK installation for multiple devices.
 - **Drag & drop APK** — drop a `.apk` file onto a device card to install instantly.
 
 ### 66 Pre-Loaded Device Profiles · 16 Brands
@@ -149,13 +152,16 @@ Additional spoofing via ADB root only — no Xposed/Magisk modules needed:
 
 ### Headless REST API
 
-Built-in Actix-web server, configurable port (default: 8080). Start from Settings or via `auto_start_api`. All responses are JSON.
+Built-in Actix-web server, configurable port (default: 8080). Start from Workspace or via `auto_start_api`. Responses include JSON, PNG and SSE.
 
 > **Auth:** every `/api/*` route requires the header `x-api-token: <token>`. The token is generated on first run and stored in `config.json` → `api_token`; the `start_api_server` command response also prints it. This blocks cross-site (CSRF) requests from arbitrary web pages.
 
 | Method | Endpoint | Description |
 |---|---|---|
 | `GET` | `/api/devices` | List all devices |
+| `GET` | `/api/openapi.json` | API specification |
+| `GET` | `/api/events` | Device state stream |
+| `POST` | `/api/devices/{id}/snapshot` | List, save, load or delete a snapshot |
 | `POST` | `/api/devices` | Create a new device |
 | `POST` | `/api/devices/{id}/start` | Start (headless) |
 | `POST` | `/api/devices/{id}/stop` | Stop |
@@ -177,32 +183,33 @@ Built-in Actix-web server, configurable port (default: 8080). Start from Setting
 <summary>Example: create + start a device</summary>
 
 ```bash
+# Set ENMULATOR_TOKEN locally using the value in Workspace.
 # Create
-curl -X POST http://localhost:8080/api/devices \
+curl -H "x-api-token: $ENMULATOR_TOKEN" -X POST http://localhost:8080/api/devices \
   -H "Content-Type: application/json" \
   -d '{"name":"Test","api_level":34,"abi":"x86_64","tag":"google_apis"}'
 
 # Start
-curl -X POST http://localhost:8080/api/devices/test/start
-# → {"port":5554}
+curl -H "x-api-token: $ENMULATOR_TOKEN" -X POST http://localhost:8080/api/devices/test/start
+# Wait for status running before sending ADB commands.
 
 # ADB shell
-curl -X POST http://localhost:8080/api/devices/test/adb \
+curl -H "x-api-token: $ENMULATOR_TOKEN" -X POST http://localhost:8080/api/devices/test/adb \
   -H "Content-Type: application/json" \
   -d '{"cmd":"getprop ro.build.version.release"}'
 # → {"output":"14\n"}
 
 # Logcat (SSE)
-curl -N http://localhost:8080/api/devices/test/logcat
+curl -H "x-api-token: $ENMULATOR_TOKEN" -N http://localhost:8080/api/devices/test/logcat
 ```
 
-All errors return `4xx` with `{"success": false, "error": "..."}`.
+Most operation errors return `4xx` with `{"success": false, "error": "..."}`.
 
 </details>
 
 ### Settings
 
-Configurable via ⚙ gear icon. **Settings take effect immediately** (no restart needed):
+Configurable via ⚙ gear icon. Restart after changing the library directory. Restart the server after changing its port.
 
 | Setting | Default | Description |
 |---|---|---|
@@ -212,7 +219,7 @@ Configurable via ⚙ gear icon. **Settings take effect immediately** (no restart
 | `default_headless` | `false` | Start without emulator window |
 | `auto_start_api` | `false` | Auto-start REST API on launch |
 | `default_api_level` | `34` | Preferred Android version |
-| `default_abi` | `x86_64` | Preferred CPU architecture |
+| `default_abi` | host architecture | Preferred CPU architecture |
 | `default_tag` | `google_apis` | Preferred system image variant |
 
 ---
@@ -223,7 +230,7 @@ Configurable via ⚙ gear icon. **Settings take effect immediately** (no restart
 |---|---|
 | **Desktop Shell** | [Tauri 2](https://v2.tauri.app/) (Rust) |
 | **Frontend** | React 18 + TypeScript + Vite 5 |
-| **Backend** | Rust — 13 modules, 44 Tauri IPC commands |
+| **Backend** | Rust, SQLite and Tauri IPC |
 | **REST API** | Actix-web 4 (separate thread, shared state) |
 | **Styling** | CSS custom properties, Inter font, premium dark theme |
 | **Android** | SDK command-line tools (avdmanager, sdkmanager, adb, emulator) |
@@ -233,13 +240,16 @@ Configurable via ⚙ gear icon. **Settings take effect immediately** (no restart
 
 ```
 src-tauri/src/
-├── main.rs          44 Tauri command handlers, batch ops, cert installer
+├── main.rs          Tauri commands and application startup
+├── service.rs       Shared device operations and lifecycle
+├── library.rs       Backup, recovery, import and cloning
+├── studio.rs        Display, SDK, tray and developer tools
 ├── emulator.rs      Process lifecycle, port management (5554+ auto-assign)
 ├── sdk.rs           SDK detection, platform-aware binary names, sdkmanager wrapper
 ├── avd_manager.rs   AVD creation, clone registration, config.ini overrides
 ├── adb_bridge.rs    shell, setprop, install_apk, push, pull
 ├── fingerprint.rs   Profile CRUD + apply_to_device (setprop identity)
-├── device.rs        Device struct + Arc<Mutex> persistent store
+├── device.rs        SQLite device store and migration
 ├── config.rs        App config (Arc<Mutex<Config>>, live updates)
 ├── paths.rs         Cross-platform dirs + resource bundle discovery
 ├── extras.rs        Screen recording, GPS, clipboard sync, logcat
@@ -253,6 +263,7 @@ src-tauri/src/
 
 ```
 src/components/
+├── Studio.tsx              Display, SDK, library and developer views
 ├── DeviceCard.tsx          Sidebar card: status dot, drag-drop APK
 ├── CreateWizard.tsx        2-step wizard with live download progress bar
 ├── DeviceIdentityPanel.tsx Brand/model picker, IMEI generator, SIM fields
@@ -440,6 +451,10 @@ cargo build --manifest-path src-tauri/Cargo.toml  # Rust
 ---
 
 ## Changelog
+
+### v1.0.0 (release candidate, 2026-12-14)
+
+See [the release guide](V1.md).
 
 ### v0.3.0 (2026-10-17)
 

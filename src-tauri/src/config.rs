@@ -1,5 +1,5 @@
 use serde::{Deserialize, Serialize};
-use std::path::PathBuf;
+
 use std::fs;
 
 #[derive(Debug, Serialize, Deserialize, Clone)]
@@ -25,7 +25,7 @@ impl Default for Config {
             default_headless: false,
             auto_start_api: false,
             default_api_level: 34,
-            default_abi: "x86_64".to_string(),
+            default_abi: native_abi().into(),
             default_tag: "google_apis".to_string(),
             api_token: String::new(),
         }
@@ -39,39 +39,29 @@ fn generate_token() -> String {
     bytes.iter().map(|b| format!("{:02x}", b)).collect()
 }
 
-pub fn load(config_path: &PathBuf) -> Config {
-    let mut cfg = if config_path.exists() {
-        match fs::read_to_string(config_path) {
-            Ok(s) => match serde_json::from_str(&s) {
-                Ok(cfg) => cfg,
-                Err(e) => {
-                    // Corrupt config — back it up and fall back to defaults rather
-                    // than silently dropping the user's settings.
-                    let backup = config_path.with_extension("json.corrupt");
-                    let _ = fs::copy(config_path, &backup);
-                    eprintln!(
-                        "WARNING: config.json is corrupt ({}). Backed up to {:?}, using defaults.",
-                        e, backup
-                    );
-                    Config::default()
-                }
-            },
-            Err(e) => {
-                eprintln!("WARNING: cannot read config.json ({}). Using defaults.", e);
-                Config::default()
-            }
-        }
+pub fn native_abi() -> &'static str {
+    if cfg!(target_arch = "aarch64") {
+        "arm64-v8a"
+    } else {
+        "x86_64"
+    }
+}
+pub fn load(path: &std::path::Path) -> Result<Config, String> {
+    use crate::device::error;
+    let mut cfg: Config = if path.try_exists().map_err(error)? {
+        serde_json::from_slice(&fs::read(path).map_err(error)?).map_err(error)?
     } else {
         Config::default()
     };
-    // Backfill a random API token on first run (or for older configs without one)
     if cfg.api_token.is_empty() {
         cfg.api_token = generate_token();
-        save(config_path, &cfg);
+        save(path, &cfg)?
     }
-    cfg
+    Ok(cfg)
 }
-
-pub fn save(config_path: &PathBuf, config: &Config) {
-    fs::write(config_path, serde_json::to_string_pretty(config).unwrap()).ok();
+pub fn save(path: &std::path::Path, cfg: &Config) -> Result<(), String> {
+    crate::device::atomic(
+        path,
+        &serde_json::to_vec_pretty(cfg).map_err(crate::device::error)?,
+    )
 }

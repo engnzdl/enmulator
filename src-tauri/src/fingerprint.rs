@@ -2,7 +2,6 @@ use crate::adb_bridge;
 use crate::sdk;
 use serde::{Deserialize, Serialize};
 use std::fs;
-use std::path::PathBuf;
 
 #[derive(Debug, Serialize, Deserialize, Clone)]
 pub struct FingerprintProfile {
@@ -34,12 +33,12 @@ pub struct FingerprintProfile {
     pub sim_serial: String,
 }
 
-pub fn list_profiles(profiles_dir: &PathBuf) -> Vec<FingerprintProfile> {
+pub fn list_profiles(profiles_dir: &std::path::Path) -> Vec<FingerprintProfile> {
     let mut profiles = Vec::new();
     if let Ok(entries) = fs::read_dir(profiles_dir) {
         for entry in entries.flatten() {
             let path = entry.path();
-            if path.extension().map_or(false, |e| e == "json") {
+            if path.extension().is_some_and(|e| e == "json") {
                 if let Ok(content) = fs::read_to_string(&path) {
                     // Strip UTF-8 BOM — Windows tools (PowerShell Out-File, some editors) add it.
                     let content = content.strip_prefix('\u{FEFF}').unwrap_or(&content);
@@ -53,15 +52,31 @@ pub fn list_profiles(profiles_dir: &PathBuf) -> Vec<FingerprintProfile> {
     profiles
 }
 
-pub fn save_profile(profiles_dir: &PathBuf, profile: &FingerprintProfile) {
-    fs::create_dir_all(profiles_dir).ok();
-    let filename = format!("{}.json", profile.name.to_lowercase().replace(' ', "_"));
-    let path = profiles_dir.join(filename);
-    let content = serde_json::to_string_pretty(profile).unwrap();
-    fs::write(path, content).ok();
+fn check_name(name: &str) -> Result<(), String> {
+    if name.trim().is_empty() || name.contains(['/', '\\', ':']) {
+        return Err("Invalid profile name".into());
+    }
+    Ok(())
 }
-
-pub fn delete_profile(profiles_dir: &PathBuf, name: &str) -> Result<(), String> {
+pub fn save_profile(
+    profiles_dir: &std::path::Path,
+    profile: &FingerprintProfile,
+) -> Result<(), String> {
+    check_name(&profile.name)?;
+    let path = profiles_dir.join(format!(
+        "{}.json",
+        profile.name.to_lowercase().replace(' ', "_")
+    ));
+    if path.exists() {
+        return Err("Profile already exists".into());
+    }
+    crate::device::atomic(
+        &path,
+        &serde_json::to_vec_pretty(profile).map_err(crate::device::error)?,
+    )
+}
+pub fn delete_profile(profiles_dir: &std::path::Path, name: &str) -> Result<(), String> {
+    check_name(name)?;
     let filename = format!("{}.json", name.to_lowercase().replace(' ', "_"));
     let path = profiles_dir.join(filename);
     if path.exists() {
@@ -148,7 +163,13 @@ pub fn boot_props(profile: &FingerprintProfile) -> Vec<(String, String)> {
 /// fingerprint — a mismatch between SDK_INT and the fingerprint release is a
 /// detection signal, so the image is chosen to match the profile.
 pub fn api_level(profile: &FingerprintProfile) -> Option<u8> {
-    let release = parse_fingerprint(&profile.fingerprint)?.version_release;
+    let release = profile
+        .fingerprint
+        .split_once(':')?
+        .1
+        .split('/')
+        .next()?
+        .to_owned();
     match release.as_str() {
         "10" => Some(29),
         "11" => Some(30),
@@ -167,7 +188,7 @@ pub fn api_level(profile: &FingerprintProfile) -> Option<u8> {
 /// Requires a writable /system (`-writable-system` + `adb root` + `adb remount`).
 /// Returns the number of properties written.
 pub fn patch_build_prop_identity(
-    sdk_path: &PathBuf,
+    sdk_path: &std::path::Path,
     serial: &str,
     profile: &FingerprintProfile,
 ) -> Result<usize, String> {
@@ -212,7 +233,13 @@ pub fn patch_build_prop_identity(
     ));
     std::fs::write(&tmp_local, new_content.as_bytes()).map_err(|e| e.to_string())?;
     sdk::new_command(&adb)
-        .args(["-s", serial, "push", &tmp_local.to_string_lossy(), "/sdcard/build.prop"])
+        .args([
+            "-s",
+            serial,
+            "push",
+            &tmp_local.to_string_lossy(),
+            "/sdcard/build.prop",
+        ])
         .output()
         .map_err(|e| e.to_string())?;
     adb_bridge::shell(
@@ -226,12 +253,12 @@ pub fn patch_build_prop_identity(
 
 /// Root + remount + persist identity to build.prop (best-effort wrapper).
 pub fn persist_identity(
-    sdk_path: &PathBuf,
+    sdk_path: &std::path::Path,
     serial: &str,
     profile: &FingerprintProfile,
 ) -> Result<usize, String> {
     let _ = adb_bridge::shell(sdk_path, serial, "root");
-    let _ = sdk::new_command(&sdk::get_adb_path(sdk_path))
+    let _ = sdk::new_command(sdk::get_adb_path(sdk_path))
         .args(["-s", serial, "remount"])
         .output();
     let writable = adb_bridge::shell(sdk_path, serial, "test -w /system && echo 1 || echo 0")
@@ -247,7 +274,7 @@ pub fn persist_identity(
 /// ro.product.* properties are immutable (from system image) — NOT applied.
 /// Returns a per-field summary: which props applied and which failed.
 pub fn apply_to_device(
-    sdk_path: &PathBuf,
+    sdk_path: &std::path::Path,
     serial: &str,
     profile: &FingerprintProfile,
 ) -> Result<String, String> {
@@ -267,13 +294,41 @@ pub fn apply_to_device(
     push("IMEI", "persist.radio.imei", &profile.imei);
     push("IMEI2", "persist.radio.imei2", &profile.imei2);
     push("MEID", "persist.radio.meid", &profile.meid);
-    push("Phone number", "gsm.sim.phone_number", &profile.phone_number);
-    push("Operator numeric", "gsm.sim.operator.numeric", &profile.sim_operator);
-    push("Operator numeric (global)", "gsm.operator.numeric", &profile.sim_operator);
-    push("Operator name", "gsm.sim.operator.alpha", &profile.sim_operator_name);
-    push("Operator name (global)", "gsm.operator.alpha", &profile.sim_operator_name);
-    push("SIM country", "gsm.sim.operator.iso-country", &profile.sim_country);
-    push("Operator country", "gsm.operator.iso-country", &profile.sim_country);
+    push(
+        "Phone number",
+        "gsm.sim.phone_number",
+        &profile.phone_number,
+    );
+    push(
+        "Operator numeric",
+        "gsm.sim.operator.numeric",
+        &profile.sim_operator,
+    );
+    push(
+        "Operator numeric (global)",
+        "gsm.operator.numeric",
+        &profile.sim_operator,
+    );
+    push(
+        "Operator name",
+        "gsm.sim.operator.alpha",
+        &profile.sim_operator_name,
+    );
+    push(
+        "Operator name (global)",
+        "gsm.operator.alpha",
+        &profile.sim_operator_name,
+    );
+    push(
+        "SIM country",
+        "gsm.sim.operator.iso-country",
+        &profile.sim_country,
+    );
+    push(
+        "Operator country",
+        "gsm.operator.iso-country",
+        &profile.sim_country,
+    );
     push("SIM serial", "gsm.sim.serial", &profile.sim_serial);
 
     // Full ro.* identity — derived from the fingerprint via boot_props().
@@ -308,7 +363,10 @@ pub fn apply_to_device(
         return Err(format!("Identity apply failed: {}", failed.join("; ")));
     }
     if failed.is_empty() {
-        Ok(format!("Applied {} identity properties{}", applied, persist_note))
+        Ok(format!(
+            "Applied {} identity properties{}",
+            applied, persist_note
+        ))
     } else {
         Ok(format!(
             "Applied {}/{} identity properties{}. Failed: {}",

@@ -1,4 +1,5 @@
-import { useState } from 'react';
+import { Smartphone, Trash2, Copy, Play, Square } from "lucide-react";
+import { useState } from "react";
 
 export interface Device {
   id: string;
@@ -39,21 +40,21 @@ export default function DeviceCard({
   onSelect,
   onClick,
 }: Props) {
-  const isRunning = device.status === 'running';
+  const isRunning = !!device.port;
   const [dragOver, setDragOver] = useState(false);
 
   const handleDragOver = (e: React.DragEvent) => {
     e.preventDefault();
     e.stopPropagation();
-    if (e.dataTransfer.types.includes('Files')) {
-      e.dataTransfer.dropEffect = 'copy';
+    if (e.dataTransfer.types.includes("Files")) {
+      e.dataTransfer.dropEffect = "copy";
     }
   };
 
   const handleDragEnter = (e: React.DragEvent) => {
     e.preventDefault();
     e.stopPropagation();
-    if (e.dataTransfer.types.includes('Files')) {
+    if (e.dataTransfer.types.includes("Files")) {
       setDragOver(true);
     }
   };
@@ -61,7 +62,8 @@ export default function DeviceCard({
   const handleDragLeave = (e: React.DragEvent) => {
     e.preventDefault();
     e.stopPropagation();
-    if ((e.currentTarget as HTMLElement).contains(e.relatedTarget as Node)) return;
+    if ((e.currentTarget as HTMLElement).contains(e.relatedTarget as Node))
+      return;
     setDragOver(false);
   };
 
@@ -74,21 +76,24 @@ export default function DeviceCard({
     if (files.length > 0 && onDropApk) {
       const file = files[0];
       const apkPath = (file as any).path || file.name;
-      onDropApk(device.id, apkPath);
+      if (!("__TAURI_INTERNALS__" in window)) onDropApk(device.id, apkPath);
     }
   };
 
   const cardClass = [
-    'device-card',
-    isRunning ? 'status-running' : 'status-stopped',
-    dragOver ? 'drag-over' : '',
-    selectMode ? 'select-mode' : '',
-    selected ? 'device-card-selected' : '',
-    isActive && !selectMode && !selected ? 'device-card-selected' : '',
-  ].filter(Boolean).join(' ');
+    "device-card",
+    isRunning ? "status-running" : "status-stopped",
+    dragOver ? "drag-over" : "",
+    selectMode ? "select-mode" : "",
+    selected ? "device-card-selected" : "",
+    isActive && !selectMode && !selected ? "device-card-selected" : "",
+  ]
+    .filter(Boolean)
+    .join(" ");
 
   return (
     <div
+      data-device={device.id}
       className={cardClass}
       onDragOver={handleDragOver}
       onDragEnter={handleDragEnter}
@@ -109,7 +114,7 @@ export default function DeviceCard({
       <div className="device-card-top">
         {/* Device Icon */}
         <div className="device-icon">
-          📱
+          <Smartphone />
         </div>
 
         {/* Device Info */}
@@ -119,12 +124,24 @@ export default function DeviceCard({
             {device.display_name}
           </div>
           <div className="device-meta">
-            {device.fingerprint_profile || device.profile || 'custom'} · {(() => {
-              const v: Record<number, string> = {35:'15',34:'14',33:'13',32:'12L',31:'12',30:'11',29:'10',28:'9'};
+            {device.fingerprint_profile || device.profile || "custom"} ·{" "}
+            {(() => {
+              const v: Record<number, string> = {
+                35: "15",
+                34: "14",
+                33: "13",
+                32: "12L",
+                31: "12",
+                30: "11",
+                29: "10",
+                28: "9",
+              };
               const ver = v[device.api_level];
               return ver ? `Android ${ver}` : `API ${device.api_level}`;
             })()}
-            {dragOver && <span className="drop-hint"> — Drop APK to install</span>}
+            {dragOver && (
+              <span className="drop-hint"> — Drop APK to install</span>
+            )}
           </div>
         </div>
       </div>
@@ -134,33 +151,47 @@ export default function DeviceCard({
         {isRunning ? (
           <button
             className="device-action-btn stop-btn"
-            onClick={(e) => { e.stopPropagation(); onStop(device.id); }}
+            onClick={(e) => {
+              e.stopPropagation();
+              onStop(device.id);
+            }}
             title="Stop"
           >
-            ⏹
+            <Square />
           </button>
         ) : (
           <button
             className="device-action-btn start-btn"
-            onClick={(e) => { e.stopPropagation(); onStart(device.id); }}
+            onClick={(e) => {
+              e.stopPropagation();
+              onStart(device.id);
+            }}
             title="Start"
           >
-            ▶
+            <Play />
           </button>
         )}
         <button
           className="device-action-btn"
-          onClick={(e) => { e.stopPropagation(); onClone(device.id); }}
+          onClick={(e) => {
+            e.stopPropagation();
+            onClone(device.id);
+          }}
+          disabled={isRunning}
           title="Clone"
         >
-          ⧉
+          <Copy />
         </button>
         <button
           className="device-action-btn delete-btn"
-          onClick={(e) => { e.stopPropagation(); onDelete(device.id); }}
+          onClick={(e) => {
+            e.stopPropagation();
+            onDelete(device.id);
+          }}
+          disabled={isRunning}
           title="Delete"
         >
-          🗑
+          <Trash2 />
         </button>
       </div>
     </div>

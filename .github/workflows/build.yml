@@ -4,10 +4,12 @@ on:
   push:
     tags:
       - 'v*'
+    branches: [main]
+  pull_request:
   workflow_dispatch:
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
   build:
@@ -38,6 +40,7 @@ jobs:
         uses: dtolnay/rust-toolchain@stable
         with:
           targets: ${{ matrix.target }}
+          components: rustfmt, clippy
 
       - name: Install Linux dependencies
         if: runner.os == 'Linux'
@@ -46,25 +49,49 @@ jobs:
           sudo apt-get install -y \
             libwebkit2gtk-4.1-dev \
             libgtk-3-dev \
-            libappindicator3-dev \
+            libayatana-appindicator3-dev \
             librsvg2-dev \
             patchelf \
             libfuse2
 
       - name: Install npm dependencies
-        run: npm install
+        run: npm ci
 
       - name: Build frontend
-        run: npx vite build
+        run: npm run build
+
+      - name: Rust quality gates
+        working-directory: src-tauri
+        run: |
+          cargo fmt --check
+          cargo clippy --locked --all-targets -- -D warnings
+          cargo test --locked
+
+      - name: Browser smoke tests
+        if: runner.os == 'Linux'
+        run: |
+          npx playwright install --with-deps chromium
+          npm test
+
+      - name: Enable signed updater artifacts
+        if: vars.ENMULATOR_UPDATE_KEY != '' && (startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch')
+        run: node -e "const fs=require('fs'),p='src-tauri/tauri.conf.json',c=JSON.parse(fs.readFileSync(p));c.bundle.createUpdaterArtifacts=true;fs.writeFileSync(p,JSON.stringify(c))"
 
       - name: Build Tauri app
+        if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
         uses: tauri-apps/tauri-action@v0
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+          ENMULATOR_UPDATE_KEY: ${{ vars.ENMULATOR_UPDATE_KEY }}
         with:
           args: --target ${{ matrix.target }}
 
       - name: Rename artifacts to stable names
+        if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
+        env:
+          UPDATE_KEY: ${{ vars.ENMULATOR_UPDATE_KEY }}
         shell: bash
         run: |
           set -e
@@ -78,13 +105,45 @@ jobs:
           # Linux
           ls "$BUNDLE"/deb/*.deb >/dev/null 2>&1 && cp "$BUNDLE"/deb/*.deb "$OUT/enmulator_amd64.deb"
           ls "$BUNDLE"/appimage/*.AppImage >/dev/null 2>&1 && cp "$BUNDLE"/appimage/*.AppImage "$OUT/enmulator_amd64.AppImage"
-          echo "=== staged artifacts ==="
-          ls -la "$OUT"
+          if [[ -n "$UPDATE_KEY" ]]; then
+            case "$RUNNER_OS" in
+              macOS)
+                cp "$BUNDLE"/macos/*.app.tar.gz "$OUT/Enmulator.app.tar.gz"
+                cp "$BUNDLE"/macos/*.app.tar.gz.sig "$OUT/Enmulator.app.tar.gz.sig" ;;
+              Windows) cp "$BUNDLE"/msi/*.msi.sig "$OUT/Enmulator_x64_en-US.msi.sig" ;;
+              Linux) cp "$BUNDLE"/appimage/*.AppImage.sig "$OUT/enmulator_amd64.AppImage.sig" ;;
+            esac
+          fi
+          cd "$OUT"
+          node -e "const fs=require('fs'),crypto=require('crypto'),files=fs.readdirSync('.'); if(!files.length)process.exit(1); for(const f of files)fs.writeFileSync(f+'.sha256',crypto.createHash('sha256').update(fs.readFileSync(f)).digest('hex')+'  '+f+'\n')"
 
-      - name: Upload to GitHub Release
-        uses: softprops/action-gh-release@v3
+      - uses: actions/upload-artifact@v4
+        if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
         with:
-          files: |
-            src-tauri/target/${{ matrix.target }}/release/bundle/out/*
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          name: bundle-${{ matrix.target }}
+          path: src-tauri/target/${{ matrix.target }}/release/bundle/out/*
+          if-no-files-found: error
+
+  release:
+    needs: build
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: bundle-*
+          merge-multiple: true
+          path: packages
+      - name: Verify checksums
+        working-directory: packages
+        run: sha256sum -c *.sha256
+      - name: Build update manifest
+        if: vars.ENMULATOR_UPDATE_KEY != ''
+        run: node .github/updates.mjs
+      - uses: softprops/action-gh-release@v3
+        with:
+          draft: true
+          files: packages/*

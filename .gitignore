@@ -26,3 +26,4 @@ Desktop.ini
 *.AppImage
 *.deb
 *.rpm
+.test-results/

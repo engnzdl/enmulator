@@ -1,6 +1,6 @@
 use crate::adb_bridge;
 use crate::sdk;
-use std::path::PathBuf;
+use std::path::Path;
 
 /// Apply emulator detection bypasses.
 ///
@@ -8,7 +8,7 @@ use std::path::PathBuf;
 /// 1. Try setprop for ro.* props (works on userdebug/eng images)
 /// 2. If system is writable (adb remount was done), patch /system/build.prop directly
 ///    — this is the only method that reliably works on google_apis images
-pub fn bypass_detection(sdk_path: &PathBuf, serial: &str) -> Result<String, String> {
+pub fn bypass_detection(sdk_path: &Path, serial: &str) -> Result<String, String> {
     let _ = adb_bridge::shell(sdk_path, serial, "root");
 
     let props = [
@@ -27,8 +27,7 @@ pub fn bypass_detection(sdk_path: &PathBuf, serial: &str) -> Result<String, Stri
     }
 
     // Check if /system is writable using test -w (more portable than touch)
-    let writable = adb_bridge::shell(sdk_path, serial,
-        "test -w /system && echo 1 || echo 0")
+    let writable = adb_bridge::shell(sdk_path, serial, "test -w /system && echo 1 || echo 0")
         .map(|o| o.trim() == "1")
         .unwrap_or(false);
 
@@ -51,21 +50,22 @@ pub fn bypass_detection(sdk_path: &PathBuf, serial: &str) -> Result<String, Stri
     }
 
     if setprop_ok > 0 {
-        Ok(format!("Bypass applied: {} props set via setprop.", setprop_ok))
+        Ok(format!(
+            "Bypass applied: {} props set via setprop.",
+            setprop_ok
+        ))
     } else {
-        Err(
-            "Bypass requires writable system.\n\n\
+        Err("Bypass requires writable system.\n\n\
             Steps:\n\
             1. Enable 'ADB Root' in Quick Actions\n\
             2. Enable 'System RW' in Quick Actions\n\
             3. Then run Bypass Detection again"
-            .to_string()
-        )
+            .to_string())
     }
 }
 
 /// Patch /system/build.prop to hide emulator fingerprints.
-fn patch_build_prop(sdk_path: &PathBuf, serial: &str) -> Result<usize, String> {
+fn patch_build_prop(sdk_path: &Path, serial: &str) -> Result<usize, String> {
     // Read current build.prop — normalize line endings (adb on Windows returns \r\n)
     let raw = adb_bridge::shell(sdk_path, serial, "cat /system/build.prop")?;
     let content = raw.replace("\r\n", "\n").replace("\r", "\n");
@@ -112,7 +112,13 @@ fn patch_build_prop(sdk_path: &PathBuf, serial: &str) -> Result<usize, String> {
 
     // Push to /sdcard/ then copy to /system/build.prop
     sdk::new_command(&adb)
-        .args(["-s", serial, "push", &tmp_local.to_string_lossy(), "/sdcard/build.prop"])
+        .args([
+            "-s",
+            serial,
+            "push",
+            &tmp_local.to_string_lossy(),
+            "/sdcard/build.prop",
+        ])
         .output()
         .map_err(|e| e.to_string())?;
 

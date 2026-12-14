@@ -5,6 +5,9 @@ use std::path::PathBuf;
 ///   Linux  — ~/.config/enmulator
 ///   Windows — %APPDATA%\enmulator
 pub fn config_dir() -> PathBuf {
+    if let Some(p) = std::env::var_os("ENMULATOR_HOME") {
+        return PathBuf::from(p);
+    }
     dirs::config_dir()
         .unwrap_or_else(|| PathBuf::from("."))
         .join("enmulator")
@@ -15,6 +18,9 @@ pub fn config_dir() -> PathBuf {
 ///   Linux  — ~/.local/share/enmulator
 ///   Windows — %LOCALAPPDATA%\enmulator
 pub fn data_dir() -> PathBuf {
+    if let Some(p) = std::env::var_os("ENMULATOR_HOME") {
+        return PathBuf::from(p);
+    }
     dirs::data_dir()
         .unwrap_or_else(|| PathBuf::from("."))
         .join("enmulator")
@@ -59,7 +65,14 @@ pub fn resource_dir() -> Option<PathBuf> {
         return Some(macos_resources.canonicalize().unwrap_or(macos_resources));
     }
 
-    // Windows / Linux: resources are alongside the exe
+    #[cfg(target_os = "linux")]
+    {
+        let bundled = exe_dir.join("../lib/enmulator");
+        if bundled.is_dir() {
+            return Some(bundled);
+        }
+    }
+    // Development and Windows builds
     Some(exe_dir.to_path_buf())
 }
 
@@ -88,7 +101,7 @@ pub fn ensure_default_profiles() {
 
     for entry in entries.flatten() {
         let path = entry.path();
-        if path.extension().map_or(false, |e| e == "json") {
+        if path.extension().is_some_and(|e| e == "json") {
             if let Some(name) = path.file_name() {
                 let target = dest.join(name);
                 // Only copy if the file doesn't exist yet — preserve user edits
@@ -104,9 +117,9 @@ pub fn ensure_default_profiles() {
 fn has_profiles(dir: &std::path::Path) -> bool {
     std::fs::read_dir(dir)
         .map(|entries| {
-            entries.flatten().any(|e| {
-                e.path().extension().map_or(false, |ext| ext == "json")
-            })
+            entries
+                .flatten()
+                .any(|e| e.path().extension().is_some_and(|ext| ext == "json"))
         })
         .unwrap_or(false)
 }
@@ -133,4 +146,10 @@ fn find_bundled_profiles() -> Option<PathBuf> {
     }
 
     None
+}
+
+pub fn media() -> crate::device::Res<PathBuf> {
+    let dir = data_dir().join("captures");
+    std::fs::create_dir_all(&dir).map_err(crate::device::error)?;
+    Ok(dir)
 }

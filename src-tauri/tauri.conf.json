@@ -1,16 +1,21 @@
 {
   "productName": "Enmulator",
-  "version": "0.3.0",
+  "version": "1.0.0",
   "identifier": "com.enmulator.manager",
   "build": {
+    "beforeDevCommand": "npm run dev",
+    "beforeBuildCommand": "npm run build",
     "devUrl": "http://localhost:1420",
     "frontendDist": "../dist"
   },
+  "plugins": { "updater": { "pubkey": "" } },
   "app": {
     "windows": [
       {
         "title": "Enmulator",
-        "width": 1100,
+        "width": 1180,
+        "minWidth": 930,
+        "minHeight": 640,
         "height": 750,
         "resizable": true
       }
@@ -41,10 +46,7 @@
     },
     "linux": {
       "deb": {
-        "depends": [
-          "libwebkit2gtk-4.1-0",
-          "libgtk-3-0"
-        ]
+        "depends": ["libwebkit2gtk-4.1-0", "libgtk-3-0"]
       }
     },
     "windows": {

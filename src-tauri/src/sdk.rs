@@ -27,29 +27,42 @@ pub struct SystemImage {
     pub abi: String,
     pub tag: String,
     pub description: String,
+    pub installed: bool,
 }
 
 /// Platform-aware binary name helpers.
 /// On Windows, Android SDK tools use .exe or .bat extensions.
 #[cfg(target_os = "windows")]
-fn adb_bin() -> &'static str { "adb.exe" }
+fn adb_bin() -> &'static str {
+    "adb.exe"
+}
 #[cfg(not(target_os = "windows"))]
-fn adb_bin() -> &'static str { "adb" }
+fn adb_bin() -> &'static str {
+    "adb"
+}
 
 #[cfg(target_os = "windows")]
-fn emulator_bin() -> &'static str { "emulator.exe" }
+fn emulator_bin() -> &'static str {
+    "emulator.exe"
+}
 #[cfg(not(target_os = "windows"))]
-fn emulator_bin() -> &'static str { "emulator" }
+fn emulator_bin() -> &'static str {
+    "emulator"
+}
 
 #[cfg(target_os = "windows")]
-fn avdmanager_bin() -> &'static str { "avdmanager.bat" }
+fn avdmanager_bin() -> &'static str {
+    "avdmanager.bat"
+}
 #[cfg(not(target_os = "windows"))]
-fn avdmanager_bin() -> &'static str { "avdmanager" }
+fn avdmanager_bin() -> &'static str {
+    "avdmanager"
+}
 
 /// Wraps SDK tool invocations correctly per platform.
 /// On Windows, .bat files need `cmd /c` prefix when paths may contain spaces.
 #[cfg(target_os = "windows")]
-pub fn sdk_command(path: &PathBuf) -> Command {
+pub fn sdk_command(path: &std::path::Path) -> Command {
     if path.to_string_lossy().ends_with(".bat") {
         let mut c = new_command("cmd");
         c.arg("/c").arg(path);
@@ -60,14 +73,18 @@ pub fn sdk_command(path: &PathBuf) -> Command {
 }
 
 #[cfg(not(target_os = "windows"))]
-pub fn sdk_command(path: &PathBuf) -> Command {
+pub fn sdk_command(path: &std::path::Path) -> Command {
     new_command(path)
 }
 
 #[cfg(target_os = "windows")]
-fn sdkmanager_bin() -> &'static str { "sdkmanager.bat" }
+fn sdkmanager_bin() -> &'static str {
+    "sdkmanager.bat"
+}
 #[cfg(not(target_os = "windows"))]
-fn sdkmanager_bin() -> &'static str { "sdkmanager" }
+fn sdkmanager_bin() -> &'static str {
+    "sdkmanager"
+}
 
 pub fn detect_sdk() -> Option<PathBuf> {
     for var in &["ANDROID_HOME", "ANDROID_SDK_ROOT"] {
@@ -80,9 +97,12 @@ pub fn detect_sdk() -> Option<PathBuf> {
     }
     let home = dirs::home_dir()?;
     let candidates = [
-        #[cfg(target_os = "macos")] home.join("Library/Android/sdk"),
-        #[cfg(target_os = "linux")] home.join("Android/Sdk"),
-        #[cfg(target_os = "windows")] home.join("AppData/Local/Android/Sdk"),
+        #[cfg(target_os = "macos")]
+        home.join("Library/Android/sdk"),
+        #[cfg(target_os = "linux")]
+        home.join("Android/Sdk"),
+        #[cfg(target_os = "windows")]
+        home.join("AppData/Local/Android/Sdk"),
     ];
     for path in &candidates {
         if path.join("platform-tools").join(adb_bin()).exists() {
@@ -92,28 +112,32 @@ pub fn detect_sdk() -> Option<PathBuf> {
     None
 }
 
-pub fn get_avdmanager_path(sdk: &PathBuf) -> PathBuf {
+pub fn get_avdmanager_path(sdk: &std::path::Path) -> PathBuf {
     let new_path = sdk.join("cmdline-tools/latest/bin").join(avdmanager_bin());
-    if new_path.exists() { return new_path; }
+    if new_path.exists() {
+        return new_path;
+    }
     sdk.join("tools/bin").join(avdmanager_bin())
 }
 
-pub fn get_emulator_path(sdk: &PathBuf) -> PathBuf {
+pub fn get_emulator_path(sdk: &std::path::Path) -> PathBuf {
     sdk.join("emulator").join(emulator_bin())
 }
 
-pub fn get_adb_path(sdk: &PathBuf) -> PathBuf {
+pub fn get_adb_path(sdk: &std::path::Path) -> PathBuf {
     sdk.join("platform-tools").join(adb_bin())
 }
 
-pub fn get_sdkmanager_path(sdk: &PathBuf) -> PathBuf {
+pub fn get_sdkmanager_path(sdk: &std::path::Path) -> PathBuf {
     let new_path = sdk.join("cmdline-tools/latest/bin").join(sdkmanager_bin());
-    if new_path.exists() { return new_path; }
+    if new_path.exists() {
+        return new_path;
+    }
     sdk.join("tools/bin").join(sdkmanager_bin())
 }
 
 /// Returns error if cmdline-tools are not installed
-pub fn check_sdk_tools(sdk: &PathBuf) -> Result<(), String> {
+pub fn check_sdk_tools(sdk: &std::path::Path) -> Result<(), String> {
     let sm = get_sdkmanager_path(sdk);
     let avd = get_avdmanager_path(sdk);
     if !sm.exists() || !avd.exists() {
@@ -132,13 +156,16 @@ pub fn check_sdk_tools(sdk: &PathBuf) -> Result<(), String> {
 
 /// Calls `sdkmanager --list` and parses available system images.
 /// Returns Vec<SystemImage> with api_level, abi, tag, and description.
-pub fn list_available_images(sdk_path: &PathBuf) -> Result<Vec<SystemImage>, String> {
+pub fn list_available_images(sdk_path: &std::path::Path) -> Result<Vec<SystemImage>, String> {
     let sdkmanager = get_sdkmanager_path(sdk_path);
     let output = sdk_command(&sdkmanager)
         .args(["--list"])
         .output()
         .map_err(|e| format!("sdkmanager error: {}", e))?;
 
+    if !output.status.success() {
+        return Err(String::from_utf8_lossy(&output.stderr).into());
+    }
     let stdout = String::from_utf8_lossy(&output.stdout);
     let mut images = Vec::new();
 
@@ -178,7 +205,15 @@ pub fn list_available_images(sdk_path: &PathBuf) -> Result<Vec<SystemImage>, Str
         let tag = segments[2].to_string();
         let abi = segments[3].to_string();
 
+        let installed = sdk_path
+            .join("system-images")
+            .join(segments[1])
+            .join(&tag)
+            .join(&abi)
+            .join("source.properties")
+            .is_file();
         images.push(SystemImage {
+            installed,
             api_level,
             abi,
             tag,
@@ -201,9 +236,14 @@ pub fn list_available_images(sdk_path: &PathBuf) -> Result<Vec<SystemImage>, Str
 /// Installs a system image package via sdkmanager.
 /// The package should be in the format: "system-images;android-{api};{tag};{abi}"
 /// Streams stdout lines in real-time via Tauri `download-progress` events.
-pub fn install_system_image(app: &tauri::AppHandle, sdk_path: &PathBuf, package: &str) -> Result<(), String> {
+pub fn install_system_image(
+    app: &tauri::AppHandle,
+    sdk_path: &std::path::Path,
+    package: &str,
+) -> Result<(), String> {
     let sdkmanager = get_sdkmanager_path(sdk_path);
 
+    let ticket = crate::library::CANCEL.load(std::sync::atomic::Ordering::Relaxed);
     let mut child = sdk_command(&sdkmanager)
         .args(["--install", package])
         .stdout(Stdio::piped())
@@ -212,14 +252,20 @@ pub fn install_system_image(app: &tauri::AppHandle, sdk_path: &PathBuf, package:
         .spawn()
         .map_err(|e| format!("sdkmanager install spawn error: {}", e))?;
 
-    // Auto-accept license prompts by writing 'y' to stdin
+    // Installation is confirmed by the user before starting this command.
     if let Some(mut stdin) = child.stdin.take() {
         use std::io::Write;
         let _ = stdin.write_all(b"y\ny\ny\ny\ny\ny\ny\ny\ny\ny\n");
     }
 
-    let stdout = child.stdout.take().ok_or("Failed to capture sdkmanager stdout")?;
-    let stderr = child.stderr.take().ok_or("Failed to capture sdkmanager stderr")?;
+    let stdout = child
+        .stdout
+        .take()
+        .ok_or("Failed to capture sdkmanager stdout")?;
+    let stderr = child
+        .stderr
+        .take()
+        .ok_or("Failed to capture sdkmanager stderr")?;
 
     let app_handle = app.clone();
     let pkg = package.to_string();
@@ -257,12 +303,31 @@ pub fn install_system_image(app: &tauri::AppHandle, sdk_path: &PathBuf, package:
         buf
     });
 
+    use wait_timeout::ChildExt;
+    let start = std::time::Instant::now();
+    while child
+        .wait_timeout(std::time::Duration::from_millis(250))
+        .map_err(crate::device::error)?
+        .is_none()
+    {
+        if crate::library::check(ticket).is_err() || start.elapsed().as_secs() > 3600 {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err("Download cancelled or timed out".into());
+        }
+    }
     // Wait for stdout reading to finish
-    stdout_handle.join().map_err(|_| "stdout thread panicked".to_string())?;
+    stdout_handle
+        .join()
+        .map_err(|_| "stdout thread panicked".to_string())?;
 
     // Wait for process to exit
-    let status = child.wait().map_err(|e| format!("sdkmanager wait error: {}", e))?;
-    let stderr_text = stderr_handle.join().map_err(|_| "stderr thread panicked".to_string())?;
+    let status = child
+        .wait()
+        .map_err(|e| format!("sdkmanager wait error: {}", e))?;
+    let stderr_text = stderr_handle
+        .join()
+        .map_err(|_| "stderr thread panicked".to_string())?;
 
     if !status.success() {
         if stderr_text.to_lowercase().contains("already installed") {

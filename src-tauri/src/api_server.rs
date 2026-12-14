@@ -1,13 +1,13 @@
 use crate::adb_bridge;
-use crate::avd_manager;
+
 use crate::config::Config;
-use crate::device::{Device, DeviceStore};
+use crate::device::DeviceStore;
 use crate::emulator::EmulatorStore;
 use crate::extras::{self, RecordingStore};
 use crate::fingerprint;
 use crate::paths;
 use crate::sdk;
-use crate::set_proxy::{ProxyConfig, ProxyStore};
+use crate::set_proxy::ProxyStore;
 
 use actix_web::{web, App, HttpResponse, HttpServer};
 use bytes::Bytes;
@@ -32,14 +32,6 @@ pub struct AppState {
 // ── Request / Response types ─────────────────────────────────────────────────
 
 #[derive(Deserialize)]
-pub struct CreateDeviceRequest {
-    pub name: String,
-    pub api_level: u8,
-    pub abi: Option<String>,
-    pub tag: Option<String>,
-}
-
-#[derive(Deserialize)]
 pub struct AdbRequest {
     pub cmd: String,
 }
@@ -51,11 +43,17 @@ struct ApiError {
 }
 
 fn err(msg: &str) -> HttpResponse {
-    HttpResponse::BadRequest().json(ApiError { success: false, error: msg.to_string() })
+    HttpResponse::BadRequest().json(ApiError {
+        success: false,
+        error: msg.to_string(),
+    })
 }
 
 fn not_found(msg: &str) -> HttpResponse {
-    HttpResponse::NotFound().json(ApiError { success: false, error: msg.to_string() })
+    HttpResponse::NotFound().json(ApiError {
+        success: false,
+        error: msg.to_string(),
+    })
 }
 
 fn ok_json<T: Serialize>(data: T) -> HttpResponse {
@@ -64,169 +62,74 @@ fn ok_json<T: Serialize>(data: T) -> HttpResponse {
 
 // ── Route handlers ───────────────────────────────────────────────────────────
 
-// POST /api/devices
-async fn create_device(
+use serde_json::{json, Value};
+async fn dispatch(
     state: web::Data<AppState>,
-    body: web::Json<CreateDeviceRequest>,
+    op: &'static str,
+    id: String,
+    v: Value,
 ) -> HttpResponse {
-    let sdk_path = match state.config.lock().unwrap().sdk_path.clone() {
-        Some(p) => PathBuf::from(p),
-        None => return err("SDK not configured"),
-    };
-    let device_id = body.name.to_lowercase().replace(' ', "_");
-    let abi = body.abi.clone().unwrap_or_else(|| "x86_64".to_string());
-    let tag = body.tag.clone().unwrap_or_else(|| "google_apis".to_string());
-
-    match avd_manager::create_avd(
-        &sdk_path,
-        &device_id,
-        &body.name,
-        body.api_level,
-        &abi,
-        &tag,
-        None,
-        None,
-        None,
-        None,
-        false,
-        &state.device_store.devices_dir,
-    ) {
-        Ok(dev) => {
-            state.device_store.insert(dev.clone());
-            ok_json(dev)
-        }
-        Err(e) => err(&e),
+    match web::block(move || state.execute(op, &id, v)).await {
+        Ok(Ok(data)) => ok_json(data),
+        Ok(Err(e)) if e == "Device not found" => not_found(&e),
+        Ok(Err(e)) => err(&e),
+        Err(e) => err(&e.to_string()),
     }
 }
-
-// GET /api/devices
 async fn list_devices(state: web::Data<AppState>) -> HttpResponse {
-    ok_json(state.device_store.list())
-}
-
-// POST /api/devices/{id}/start
-async fn start_device(
-    state: web::Data<AppState>,
-    path: web::Path<String>,
-) -> HttpResponse {
-    let id = path.into_inner();
-    let sdk_path = match state.config.lock().unwrap().sdk_path.clone() {
-        Some(p) => PathBuf::from(p),
-        None => return err("SDK not configured"),
-    };
-    let dev = match state.device_store.get(&id) {
-        Some(d) => d,
-        None => return not_found("Device not found"),
-    };
-    match state.emulator_store.start(&sdk_path, &dev.avd_name, true) {
-        Ok(port) => {
-            state.device_store.update_port(&id, port);
-            state.device_store.update_status(&id, "running");
-            ok_json(serde_json::json!({ "port": port }))
-        }
+    match state.device_store.list() {
+        Ok(devices) => ok_json(devices),
         Err(e) => err(&e),
     }
 }
-
-// POST /api/devices/{id}/stop
-async fn stop_device(
-    state: web::Data<AppState>,
-    path: web::Path<String>,
-) -> HttpResponse {
-    let id = path.into_inner();
-    let sdk_path = match state.config.lock().unwrap().sdk_path.clone() {
-        Some(p) => PathBuf::from(p),
-        None => return err("SDK not configured"),
-    };
-    let dev = match state.device_store.get(&id) {
-        Some(d) => d,
-        None => return not_found("Device not found"),
-    };
-    state.emulator_store.stop(&sdk_path, &dev.avd_name, dev.port);
-    state.device_store.update_status(&id, "stopped");
-    ok_json(serde_json::json!({ "status": "stopped" }))
+async fn create_device(state: web::Data<AppState>, body: web::Json<Value>) -> HttpResponse {
+    dispatch(state, "create", String::new(), body.into_inner()).await
 }
-
-// DELETE /api/devices/{id}
-async fn delete_device(
-    state: web::Data<AppState>,
-    path: web::Path<String>,
-) -> HttpResponse {
-    let id = path.into_inner();
-    if state.device_store.get(&id).is_none() {
-        return not_found("Device not found");
-    }
-    state.device_store.remove(&id);
-    ok_json(serde_json::json!({ "deleted": id }))
-}
-
-// POST /api/devices/{id}/clone
-#[derive(Deserialize)]
-struct CloneRequest {
-    target_name: String,
-}
-
 async fn clone_device(
     state: web::Data<AppState>,
     path: web::Path<String>,
-    body: web::Json<CloneRequest>,
+    body: web::Json<Value>,
 ) -> HttpResponse {
-    let source_id = path.into_inner();
-    let target_name = body.target_name.clone();
-
-    let source = match state.device_store.get(&source_id) {
-        Some(d) => d,
-        None => return not_found("Source device not found"),
-    };
-
-    let target_id = crate::avd_manager::sanitize_id(&target_name);
-    let src_dir = state.device_store.devices_dir.join(&source_id);
-    let dst_dir = state.device_store.devices_dir.join(&target_id);
-
-    fn copy_dir(src: &PathBuf, dst: &PathBuf) -> Result<(), String> {
-        std::fs::create_dir_all(dst).map_err(|e| e.to_string())?;
-        for entry in std::fs::read_dir(src).map_err(|e| e.to_string())? {
-            let entry = entry.map_err(|e| e.to_string())?;
-            let dest = dst.join(entry.file_name());
-            if entry.path().is_dir() {
-                let name = entry.file_name().to_string_lossy().to_string();
-                if name != "snapshots" {
-                    copy_dir(&entry.path(), &dest)?;
-                }
-            } else {
-                std::fs::copy(entry.path(), &dest).map_err(|e| e.to_string())?;
-            }
-        }
-        Ok(())
-    }
-
-    if let Err(e) = copy_dir(&src_dir, &dst_dir) {
-        return err(&e);
-    }
-
-    let new_avd_name = format!("enmulator_{}", target_id);
-    if let Err(e) = crate::avd_manager::register_avd_at_path(&new_avd_name, &dst_dir) {
-        return err(&e);
-    }
-
-    let cloned = Device {
-        id: target_id.clone(),
-        display_name: target_name,
-        avd_name: new_avd_name,
-        profile: source.profile.clone(),
-        fingerprint_profile: source.fingerprint_profile.clone(),
-        api_level: source.api_level,
-        status: "stopped".to_string(),
-        port: 0,
-        root_enabled: false,
-        adb_enabled: source.adb_enabled,
-        writable_system: false,
-        created_at: chrono::Utc::now().to_rfc3339(),
-    };
-    state.device_store.insert(cloned.clone());
-    ok_json(cloned)
+    dispatch(
+        state,
+        "clone",
+        path.into_inner(),
+        json!({"name":body["target_name"]}),
+    )
+    .await
 }
-
+async fn start_device(state: web::Data<AppState>, path: web::Path<String>) -> HttpResponse {
+    dispatch(state, "start", path.into_inner(), json!({"headless":true})).await
+}
+async fn stop_device(state: web::Data<AppState>, path: web::Path<String>) -> HttpResponse {
+    dispatch(state, "stop", path.into_inner(), Value::Null).await
+}
+async fn delete_device(state: web::Data<AppState>, path: web::Path<String>) -> HttpResponse {
+    dispatch(state, "delete", path.into_inner(), Value::Null).await
+}
+async fn snapshot(
+    state: web::Data<AppState>,
+    path: web::Path<String>,
+    body: web::Json<Value>,
+) -> HttpResponse {
+    dispatch(state, "snapshot", path.into_inner(), body.into_inner()).await
+}
+async fn events(state: web::Data<AppState>) -> HttpResponse {
+    let feed = futures::stream::unfold(state, |s| async move {
+        tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+        let data = match s.device_store.list() {
+            Ok(list) => json!(list),
+            Err(e) => json!({"error":e}),
+        };
+        Some((
+            Ok::<_, actix_web::Error>(Bytes::from(format!("data: {data}\n\n"))),
+            s,
+        ))
+    });
+    HttpResponse::Ok()
+        .content_type("text/event-stream")
+        .streaming(feed)
+}
 // POST /api/devices/{id}/adb
 async fn adb_shell(
     state: web::Data<AppState>,
@@ -242,6 +145,9 @@ async fn adb_shell(
         Some(d) => d,
         None => return not_found("Device not found"),
     };
+    if dev.status != "running" {
+        return err("Device must be running");
+    }
     let serial = format!("emulator-{}", dev.port);
     match adb_bridge::shell(&sdk_path, &serial, &body.cmd) {
         Ok(output) => ok_json(serde_json::json!({ "output": output })),
@@ -271,10 +177,7 @@ impl Stream for MpscStream {
 }
 
 // GET /api/devices/{id}/logcat  (SSE)
-async fn logcat_stream(
-    state: web::Data<AppState>,
-    path: web::Path<String>,
-) -> HttpResponse {
+async fn logcat_stream(state: web::Data<AppState>, path: web::Path<String>) -> HttpResponse {
     let id = path.into_inner();
 
     let sdk_path = match state.config.lock().unwrap().sdk_path.clone() {
@@ -286,6 +189,9 @@ async fn logcat_stream(
         None => return not_found("Device not found"),
     };
 
+    if dev.status != "running" {
+        return err("Device must be running");
+    }
     let serial = format!("emulator-{}", dev.port);
     let adb = sdk::get_adb_path(&sdk_path);
 
@@ -304,9 +210,7 @@ async fn logcat_stream(
         {
             Ok(c) => c,
             Err(e) => {
-                let _ = tx.blocking_send(Bytes::from(
-                    format!("event: error\ndata: {}\n\n", e),
-                ));
+                let _ = tx.blocking_send(Bytes::from(format!("event: error\ndata: {}\n\n", e)));
                 return;
             }
         };
@@ -329,6 +233,7 @@ async fn logcat_stream(
             }
         }
         let _ = child.kill();
+        let _ = child.wait();
     });
 
     HttpResponse::Ok()
@@ -369,13 +274,6 @@ struct InstallRequest {
 struct GpsRequest {
     lat: f64,
     lon: f64,
-}
-
-#[derive(Deserialize)]
-struct ProxyRequest {
-    host: String,
-    port: u16,
-    enabled: bool,
 }
 
 #[derive(Deserialize)]
@@ -456,32 +354,10 @@ async fn gps_set(
 async fn set_proxy(
     state: web::Data<AppState>,
     path: web::Path<String>,
-    body: web::Json<ProxyRequest>,
+    body: web::Json<Value>,
 ) -> HttpResponse {
-    let id = path.into_inner();
-    let sdk_path = match sdk_path_of(&state) {
-        Ok(p) => p,
-        Err(e) => return err(&e),
-    };
-    let serial = match resolve_serial(&state, &id) {
-        Ok(s) => s,
-        Err(e) => return err(&e),
-    };
-    if body.enabled {
-        let cmd = format!("settings put global http_proxy {}:{}", body.host, body.port);
-        if let Err(e) = adb_bridge::shell(&sdk_path, &serial, &cmd) {
-            return err(&e);
-        }
-        state.proxy_store.set(&id, ProxyConfig { host: body.host.clone(), port: body.port, enabled: true });
-    } else {
-        if let Err(e) = adb_bridge::shell(&sdk_path, &serial, "settings put global http_proxy :0") {
-            return err(&e);
-        }
-        state.proxy_store.remove(&id);
-    }
-    ok_json(serde_json::json!({ "status": "ok" }))
+    dispatch(state, "proxy", path.into_inner(), body.into_inner()).await
 }
-
 // POST /api/devices/{id}/hide-root — Magisk DenyList + Zygisk + NoHello
 async fn hide_root(
     state: web::Data<AppState>,
@@ -504,10 +380,7 @@ async fn hide_root(
 }
 
 // GET /api/devices/{id}/screenshot — capture a PNG screenshot
-async fn screenshot(
-    state: web::Data<AppState>,
-    path: web::Path<String>,
-) -> HttpResponse {
+async fn screenshot(state: web::Data<AppState>, path: web::Path<String>) -> HttpResponse {
     let id = path.into_inner();
     let sdk_path = match sdk_path_of(&state) {
         Ok(p) => p,
@@ -517,24 +390,23 @@ async fn screenshot(
         Ok(s) => s,
         Err(e) => return err(&e),
     };
-    let tmp = std::env::temp_dir().join(format!("enmulator_screenshot_{}.png", id));
-    match adb_bridge::screenshot(&sdk_path, &serial, &tmp.to_string_lossy()) {
-        Ok(()) => match std::fs::read(&tmp) {
-            Ok(bytes) => {
-                let _ = std::fs::remove_file(&tmp);
-                HttpResponse::Ok().content_type("image/png").body(bytes)
-            }
-            Err(e) => err(&e.to_string()),
-        },
-        Err(e) => err(&e),
+    match web::block(move || {
+        crate::emulator::adb(
+            &sdk_path,
+            &["-s", &serial, "exec-out", "screencap", "-p"],
+            10,
+        )
+    })
+    .await
+    {
+        Ok(Ok(bytes)) => HttpResponse::Ok().content_type("image/png").body(bytes),
+        Ok(Err(e)) => err(&e),
+        Err(e) => err(&e.to_string()),
     }
 }
 
 // POST /api/devices/{id}/record/start
-async fn record_start(
-    state: web::Data<AppState>,
-    path: web::Path<String>,
-) -> HttpResponse {
+async fn record_start(state: web::Data<AppState>, path: web::Path<String>) -> HttpResponse {
     let id = path.into_inner();
     let sdk_path = match sdk_path_of(&state) {
         Ok(p) => p,
@@ -551,10 +423,7 @@ async fn record_start(
 }
 
 // POST /api/devices/{id}/record/stop
-async fn record_stop(
-    state: web::Data<AppState>,
-    path: web::Path<String>,
-) -> HttpResponse {
+async fn record_stop(state: web::Data<AppState>, path: web::Path<String>) -> HttpResponse {
     let id = path.into_inner();
     let sdk_path = match sdk_path_of(&state) {
         Ok(p) => p,
@@ -573,10 +442,20 @@ async fn record_stop(
 
 // ── Route configuration ──────────────────────────────────────────────────────
 
-fn configure_routes(cfg: &mut web::ServiceConfig) {
+pub(crate) fn configure_routes(cfg: &mut web::ServiceConfig) {
     cfg.service(
         web::scope("/api")
             .guard(actix_web::guard::fn_guard(token_guard))
+            .route("/events", web::get().to(events))
+            .route("/devices/{id}/snapshot", web::post().to(snapshot))
+            .route(
+                "/openapi.json",
+                web::get().to(|| async {
+                    HttpResponse::Ok()
+                        .content_type("application/json")
+                        .body(include_str!("../../openapi.json"))
+                }),
+            )
             .route("/devices", web::post().to(create_device))
             .route("/devices", web::get().to(list_devices))
             .route("/devices/{id}/start", web::post().to(start_device))
@@ -602,11 +481,15 @@ fn configure_routes(cfg: &mut web::ServiceConfig) {
 /// Auth token for the REST API. Populated when the server starts, cleared on stop.
 /// Every /api route is gated on the `x-api-token` header matching this value,
 /// which blocks cross-site (CSRF) requests from arbitrary web pages.
-static API_TOKEN: Mutex<Option<String>> = Mutex::new(None);
+pub(crate) static API_TOKEN: Mutex<Option<String>> = Mutex::new(None);
 
 fn token_guard(ctx: &actix_web::guard::GuardContext) -> bool {
-    let Ok(guard) = API_TOKEN.lock() else { return false; };
-    let Some(token) = guard.as_deref() else { return true; }; // server not started — allow
+    let Ok(guard) = API_TOKEN.lock() else {
+        return false;
+    };
+    let Some(token) = guard.as_deref() else {
+        return false;
+    };
     ctx.head()
         .headers()
         .get("x-api-token")
@@ -626,18 +509,28 @@ pub fn start_api_server(state: Arc<AppState>, port: u16) -> Result<(), String> {
     }
 
     // Publish the auth token so the route guard can enforce it.
-    let token = state.config.lock().map_err(|e| e.to_string())?.api_token.clone();
-    *API_TOKEN.lock().map_err(|e| e.to_string())? = Some(token);
+    let token = state
+        .config
+        .lock()
+        .map_err(|e| e.to_string())?
+        .api_token
+        .clone();
+    if token.is_empty() {
+        return Err("Missing API token".into());
+    }
 
     let server = HttpServer::new(move || {
         App::new()
             .app_data(web::Data::from(state.clone()))
             .configure(configure_routes)
     })
+    .disable_signals()
+    .shutdown_timeout(2)
     .bind(("127.0.0.1", port))
     .map_err(|e| format!("Failed to bind port {}: {}", port, e))?
     .run();
 
+    *API_TOKEN.lock().map_err(|e| e.to_string())? = Some(token);
     let handle = server.handle();
     *guard = Some(handle);
 
@@ -655,11 +548,16 @@ pub fn stop_api_server() -> Result<(), String> {
     let mut guard = SERVER_HANDLE.lock().map_err(|e| e.to_string())?;
     match guard.take() {
         Some(handle) => {
-            let rt = actix_rt::System::new();
-            rt.block_on(handle.stop(true));
+            std::thread::spawn(move || actix_rt::System::new().block_on(handle.stop(true)))
+                .join()
+                .map_err(|_| "Failed to shut down server")?;
             *API_TOKEN.lock().map_err(|e| e.to_string())? = None;
             Ok(())
         }
         None => Err("API server is not running".to_string()),
     }
+}
+
+pub fn running() -> bool {
+    SERVER_HANDLE.lock().is_ok_and(|g| g.is_some())
 }
