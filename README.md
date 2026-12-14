@@ -302,7 +302,9 @@ npm run tauri dev
 
 ### First Launch
 
-**Using the standalone Android command-line tools?** If you extracted the archive to `~/Documents/cmdline-tools/bin`, open **Workspace → Install command-line tools from folder**. Choose `~/Documents/cmdline-tools` (contains `bin` and `lib`) as the source and `~/Documents` as the SDK root. Enmulator copies the tools into `cmdline-tools/latest` and keeps the originals. Install **platform-tools** and **emulator** in Workspace before creating a device.
+**Using the standalone Android command-line tools?** If the archive produced `~/Documents/cmdline-tools/bin` and `~/Documents/cmdline-tools/lib`, set **Settings → SDK Path** to `~/Documents`. Click **Repair SDK layout** in **New device** or **Workspace**. Enmulator copies the tools into `cmdline-tools/latest` and preserves the originals. Install **platform-tools** and **emulator** in Workspace if missing.
+
+For a fresh installation, use a dedicated SDK directory such as `~/Android/Sdk`. In **Workspace → Install command-line tools from folder**, select the extracted folder containing `bin` and `lib`, then select the SDK directory as the destination.
 
 1. The app auto-detects your Android SDK (`ANDROID_HOME` / `ANDROID_SDK_ROOT` / platform default paths). If not found → Settings ⚙ → SDK Path → Browse.
 2. Click **+ New Device** → pick a device profile (optional, sets resolution/DPI/identity) → select system image → **Create Device**. Missing images are downloaded automatically.

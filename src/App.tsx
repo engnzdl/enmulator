@@ -45,6 +45,7 @@ export default function App() {
   const [globalError, setGlobalError] = useState<string | null>(null);
 
   const [pref, prefs] = useState<Record<string, Preferences>>({});
+  const [sdkRevision, refreshSdk] = useState(0);
   const [page, go] = useState("devices");
   const [tab, view] = useState(0);
   const [query, filter] = useState("");
@@ -463,6 +464,7 @@ export default function App() {
           {page === "workspace" ? (
             <div className="panel-device">
               <Library
+                key={sdkRevision}
                 refresh={loadDevices}
                 settings={() => setSettingsOpen(true)}
               />
@@ -701,6 +703,11 @@ export default function App() {
         isOpen={wizardOpen}
         onClose={() => setWizardOpen(false)}
         onCreated={handleCreate}
+        onRepaired={() => refreshSdk((n) => n + 1)}
+        onSetup={() => {
+          setWizardOpen(false);
+          go("workspace");
+        }}
       />
 
       {fileExplorerDeviceId && (

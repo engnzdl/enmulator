@@ -38,6 +38,8 @@ interface CreateWizardProps {
   isOpen: boolean;
   onClose: () => void;
   onCreated: () => void;
+  onRepaired: () => void;
+  onSetup: () => void;
 }
 
 const STEPS = [
@@ -49,6 +51,8 @@ export default function CreateWizard({
   isOpen,
   onClose,
   onCreated,
+  onRepaired,
+  onSetup,
 }: CreateWizardProps) {
   // ── Step tracking ──
   const [step, setStep] = useState(0);
@@ -93,6 +97,9 @@ export default function CreateWizard({
   const [hardwareKeyboard, setHardwareKeyboard] = useState(true);
 
   // ── UI state ──
+  const [revision, retry] = useState(0);
+  const [repairable, setRepairable] = useState(false);
+  const [needsSetup, setNeedsSetup] = useState(false);
   const [loading, setLoading] = useState(false);
   const [creating, setCreating] = useState(false);
   const [installing, setInstalling] = useState(false);
@@ -152,17 +159,34 @@ export default function CreateWizard({
     ];
     const rand = (arr: string[]) => arr[Math.floor(Math.random() * arr.length)];
     setName(`${rand(adjectives)}_${rand(nouns)}`);
+  }, [isOpen]);
 
+  useEffect(() => {
+    if (!isOpen) return;
+    let active = true;
+    setError("");
+    setRepairable(false);
+    setNeedsSetup(false);
+    setLoading(true);
+    const sdkInfo = studio("info");
     Promise.all([
-      invoke<SystemImage[]>("list_available_images_cmd").catch((e) => {
-        setError(e?.message ?? String(e));
-        return [] as SystemImage[];
-      }),
+      sdkInfo
+        .then((info) => {
+          if (info.sdk && (!info.emulator || !info.adb)) return [];
+          return invoke<SystemImage[]>("list_available_images_cmd");
+        })
+        .catch((e) => {
+          if (active) setError(e?.message ?? String(e));
+          return [] as SystemImage[];
+        }),
       invoke<FingerprintProfile[]>("list_profiles"),
       invoke<typeof defaults>("get_config"),
-      studio("info"),
+      sdkInfo,
     ])
       .then(([imgs, fpProfiles, cfg, info]) => {
+        if (!active) return;
+        setRepairable(!!info.repairTools);
+        setNeedsSetup(!info.sdk || !info.adb || !info.emulator);
         setImages(imgs);
         setProfiles(fpProfiles);
         setNative(info.abi);
@@ -187,9 +211,28 @@ export default function CreateWizard({
           setTag(preferred.tag);
         }
       })
-      .catch((e: any) => setError(e?.message ?? String(e)))
-      .finally(() => setLoading(false));
-  }, [isOpen]);
+      .catch((e: any) => {
+        if (active) setError(e?.message ?? String(e));
+      })
+      .finally(() => {
+        if (active) setLoading(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, [isOpen, revision]);
+
+  const repairTools = async () => {
+    setLoading(true);
+    try {
+      await studio("repair_tools");
+      onRepaired();
+      retry((n) => n + 1);
+    } catch (e) {
+      setError(String(e));
+      setLoading(false);
+    }
+  };
 
   // ── Derived: unique API levels, ABIs, tags ──
   const apiLevels = useMemo(() => {
@@ -814,6 +857,20 @@ export default function CreateWizard({
           </p>
         )}
         {error && <p className="error-msg">{error}</p>}
+        {repairable ? (
+          <button className="btn-primary" disabled={busy} onClick={repairTools}>
+            {t("Repair SDK layout", "SDK klasörlerini düzelt")}
+          </button>
+        ) : (
+          needsSetup && (
+            <button className="btn-secondary" disabled={busy} onClick={onSetup}>
+              {t(
+                "Finish Android SDK setup in Workspace",
+                "Android SDK kurulumunu Çalışma alanında tamamla",
+              )}
+            </button>
+          )
+        )}
 
         {/* ── Download Progress Bar ── */}
         {installing && (
@@ -892,7 +949,7 @@ export default function CreateWizard({
               <button
                 className="btn-primary"
                 onClick={nextStep}
-                disabled={busy}
+                disabled={busy || repairable || !images.length}
               >
                 {t("Next", "İleri")}
               </button>

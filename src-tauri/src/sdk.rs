@@ -90,7 +90,11 @@ pub fn detect_sdk() -> Option<PathBuf> {
     for var in &["ANDROID_HOME", "ANDROID_SDK_ROOT"] {
         if let Ok(path) = std::env::var(var) {
             let p = PathBuf::from(path);
-            if p.join("platform-tools").join(adb_bin()).exists() {
+            if p.is_absolute()
+                && (get_adb_path(&p).is_file()
+                    || check_sdk_tools(&p).is_ok()
+                    || can_repair_tools(&p))
+            {
                 return Some(p);
             }
         }
@@ -105,7 +109,7 @@ pub fn detect_sdk() -> Option<PathBuf> {
         home.join("AppData/Local/Android/Sdk"),
     ];
     for path in &candidates {
-        if path.join("platform-tools").join(adb_bin()).exists() {
+        if get_adb_path(path).is_file() || check_sdk_tools(path).is_ok() || can_repair_tools(path) {
             return Some(path.clone());
         }
     }
@@ -136,17 +140,28 @@ pub fn get_sdkmanager_path(sdk: &std::path::Path) -> PathBuf {
     sdk.join("tools/bin").join(sdkmanager_bin())
 }
 
+pub fn can_repair_tools(sdk: &std::path::Path) -> bool {
+    let tools = sdk.join("cmdline-tools");
+    !sdk.as_os_str().is_empty()
+        && !tools.is_symlink()
+        && !tools.join("latest").exists()
+        && !tools.join("latest").is_symlink()
+        && tools.join("lib").is_dir()
+        && tools.join("bin").join(sdkmanager_bin()).is_file()
+        && tools.join("bin").join(avdmanager_bin()).is_file()
+        && !(get_sdkmanager_path(sdk).is_file() && get_avdmanager_path(sdk).is_file())
+}
+
 /// Returns error if cmdline-tools are not installed
 pub fn check_sdk_tools(sdk: &std::path::Path) -> Result<(), String> {
     let sm = get_sdkmanager_path(sdk);
     let avd = get_avdmanager_path(sdk);
     if !sm.is_file() || !avd.is_file() {
         let tools = sdk.join("cmdline-tools");
-        let flat = tools.join("bin");
-        if flat.join(sdkmanager_bin()).is_file() && flat.join(avdmanager_bin()).is_file() {
+        if can_repair_tools(sdk) {
             return Err(format!(
-                "Open Workspace → Install command-line tools from folder. Select {} as the source and {} as the SDK root.",
-                tools.display(), sdk.display()
+                "Unpacked SDK tools found in {}. Use Repair SDK layout in New device or Workspace to copy them into latest.",
+                tools.display()
             ));
         }
         return Err(format!(

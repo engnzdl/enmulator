@@ -569,6 +569,20 @@ export function Library({
               {info.abi} · {gb(info.free)} {t("free", "boş")}
             </span>
           </div>
+          {info.repairTools && (
+            <div className="tools">
+              <button
+                disabled={!!progress}
+                onClick={() => run(studio("repair_tools"))}
+              >
+                {t("Repair SDK layout", "SDK klasörlerini düzelt")}
+              </button>
+              {t(
+                "Copy unpacked tools into cmdline-tools/latest and keep the originals.",
+                "Araçları cmdline-tools/latest altına kopyala ve orijinalleri koru.",
+              )}
+            </div>
+          )}
           {!info.sdk && (
             <div className="tools">
               <button

@@ -113,7 +113,9 @@ test("management and offline tool states", async ({ page }) => {
   await page.getByText("Developer", { exact: true }).click();
   await expect(page.getByText("Start the device to continue.")).toBeVisible();
 });
-test("SDK setup errors leave bundled profiles visible (#10)", async ({ page }) => {
+test("SDK setup errors leave bundled profiles visible (#10)", async ({
+  page,
+}) => {
   await page.evaluate(() => {
     const bridge = (window as any).__TAURI_INTERNALS__;
     const invoke = bridge.invoke;
@@ -125,4 +127,59 @@ test("SDK setup errors leave bundled profiles visible (#10)", async ({ page }) =
   await page.getByText("New device", { exact: true }).first().click();
   await expect(page.locator(".error-msg")).toContainText("Open Workspace");
   await expect(page.locator(".profile-card")).toContainText("Android 12");
+});
+
+test("repair unpacked SDK tools and retry without losing device name (#10)", async ({
+  page,
+}) => {
+  await page.evaluate(() => {
+    const bridge = (window as any).__TAURI_INTERNALS__;
+    const invoke = bridge.invoke;
+    let repaired = false;
+    bridge.invoke = async (cmd: string, args: any) => {
+      if (cmd === "studio" && args.op === "repair_tools") {
+        repaired = true;
+        return "SDK tools ready";
+      }
+      if (!repaired && cmd === "studio" && args.op === "info")
+        return { sdk: false, repairTools: true, abi: "arm64-v8a" };
+      if (!repaired && cmd === "list_available_images_cmd")
+        throw new Error("Unpacked SDK tools found");
+      return invoke(cmd, args);
+    };
+  });
+  await page.getByText("New device", { exact: true }).first().click();
+  await page.getByPlaceholder("My Device").fill("Ultra_Lab");
+  await expect(page.getByRole("button", { name: "Next" })).toBeDisabled();
+  await page.getByRole("button", { name: "Repair SDK layout" }).click();
+  await expect(page.getByRole("button", { name: "Next" })).toBeEnabled();
+  await expect(page.getByPlaceholder("My Device")).toHaveValue("Ultra_Lab");
+  await expect(page.locator(".error-msg")).toHaveCount(0);
+  await page.getByRole("button", { name: "Next" }).click();
+  await expect(page.locator(".modal select").first()).toHaveValue("34");
+});
+
+test("incomplete SDK links to package installation without fetching images", async ({
+  page,
+}) => {
+  await page.evaluate(() => {
+    const bridge = (window as any).__TAURI_INTERNALS__;
+    const invoke = bridge.invoke;
+    bridge.invoke = async (cmd: string, args: any) =>
+      cmd === "studio" && args.op === "info"
+        ? { sdk: true, emulator: false, adb: false, abi: "arm64-v8a" }
+        : invoke(cmd, args);
+  });
+  await page.getByText("New device", { exact: true }).first().click();
+  await page.getByText("Finish Android SDK setup in Workspace").click();
+  await expect(
+    page.getByText("Install emulator", { exact: true }),
+  ).toBeEnabled();
+  expect(
+    await page.evaluate(() =>
+      (window as any).calls.some(
+        (c: any) => c.cmd === "list_available_images_cmd",
+      ),
+    ),
+  ).toBe(false);
 });

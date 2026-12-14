@@ -86,6 +86,15 @@ pub async fn studio(state: State<'_>, op: String, id: String, v: V) -> Res<V> {
 fn run(s: &AppState, op: &str, id: &str, v: V) -> Res<V> {
     let store = &s.device_store;
     match op {
+        "repair_tools" => {
+            let root = s.sdk()?;
+            if !sdk::can_repair_tools(&root) {
+                return Err("SDK layout changed or cannot be repaired".into());
+            }
+            install_tools(&root.join("cmdline-tools"), &root)?;
+            sdk::check_sdk_tools(&root)?;
+            return Ok(json!("SDK tools ready"));
+        }
         "bootstrap" => {
             let source =
                 fs::canonicalize(v["source"].as_str().ok_or("Source required")?).map_err(error)?;
@@ -110,7 +119,7 @@ fn run(s: &AppState, op: &str, id: &str, v: V) -> Res<V> {
         "info" => {
             let sdk = s.sdk().unwrap_or_default();
             return Ok(
-                json!({"abi":config::native_abi(),"api":api_server::running(),"adb":sdk::get_adb_path(&sdk).is_file(),"sdk":sdk::check_sdk_tools(&sdk).is_ok(),"emulator":sdk::get_emulator_path(&sdk).is_file(),"free":fs2::available_space(&store.devices_dir).map_err(error)?,"library":store.devices_dir,"signed":option_env!("ENMULATOR_UPDATE_KEY").is_some_and(|k|!k.trim().is_empty())}),
+                json!({"abi":config::native_abi(),"api":api_server::running(),"adb":sdk::get_adb_path(&sdk).is_file(),"repairTools":sdk::can_repair_tools(&sdk),"sdk":sdk::check_sdk_tools(&sdk).is_ok(),"emulator":sdk::get_emulator_path(&sdk).is_file(),"free":fs2::available_space(&store.devices_dir).map_err(error)?,"library":store.devices_dir,"signed":option_env!("ENMULATOR_UPDATE_KEY").is_some_and(|k|!k.trim().is_empty())}),
             );
         }
         "gallery" => {
@@ -390,11 +399,13 @@ fn install_flat_tools_inside_sdk_without_overwriting_originals() {
     fs::write(source.join("lib/test.jar"), "original").unwrap();
     fs::write(source.join("source.properties"), "metadata").unwrap();
     fs::write(source.join("unrelated"), "skip").unwrap();
+    assert!(sdk::can_repair_tools(root.path()));
     assert!(sdk::check_sdk_tools(root.path())
         .unwrap_err()
         .contains("Workspace"));
     install_tools(&source, root.path()).unwrap();
     sdk::check_sdk_tools(root.path()).unwrap();
+    assert!(!sdk::can_repair_tools(root.path()));
     assert!(source.join("latest/source.properties").is_file());
     assert!(!source.join("latest/unrelated").exists());
     fs::write(source.join("lib/test.jar"), "changed").unwrap();
@@ -406,18 +417,23 @@ fn install_flat_tools_inside_sdk_without_overwriting_originals() {
 }
 
 #[cfg(test)]
-#[test]
-#[ignore = "Requires Android SDK command-line tools and Java"]
-fn check_real_unpacked_sdk() {
-    let root = tempfile::tempdir().unwrap();
-    let source = root.path().join("cmdline-tools");
-    let sdk_dir = sdk::detect_sdk().unwrap();
+fn unpack_test_tools(sdk_dir: &std::path::Path, source: &std::path::Path) {
     let archive = sdk_dir.join("cmdline-tools/latest");
     for file in lib::files(&archive, true).unwrap() {
         let dest = source.join(file.strip_prefix(&archive).unwrap());
         fs::create_dir_all(dest.parent().unwrap()).unwrap();
         fs::copy(file, dest).unwrap();
     }
+}
+
+#[cfg(test)]
+#[test]
+#[ignore = "Requires Android SDK command-line tools and Java"]
+fn check_real_unpacked_sdk() {
+    let root = tempfile::tempdir().unwrap();
+    let source = root.path().join("cmdline-tools");
+    let sdk_dir = sdk::detect_sdk().unwrap();
+    unpack_test_tools(&sdk_dir, &source);
     install_tools(&source, root.path()).unwrap();
     for (tool, args) in [
         (sdk::get_sdkmanager_path(root.path()), vec!["--version"]),
@@ -440,4 +456,68 @@ fn check_real_unpacked_sdk() {
         );
         assert!(!output.stdout.is_empty());
     }
+}
+
+#[cfg(all(test, unix))]
+#[test]
+#[ignore = "Requires local API 31 ARM64 image, emulator, SDK tools and Java"]
+fn create_avd_after_sdk_layout_repair() {
+    let sdk_dir = sdk::detect_sdk().unwrap();
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().canonicalize().unwrap();
+    let source = root.join("cmdline-tools");
+    unpack_test_tools(&sdk_dir, &source);
+    let image = "system-images/android-31/google_apis/arm64-v8a";
+    for folder in [image, "emulator"] {
+        fs::create_dir_all(root.join(folder)).unwrap();
+        for file in ["package.xml", "source.properties"] {
+            fs::copy(
+                sdk_dir.join(folder).join(file),
+                root.join(folder).join(file),
+            )
+            .unwrap();
+        }
+    }
+    for file in ["userdata.img", "build.prop"] {
+        fs::copy(sdk_dir.join(image).join(file), root.join(image).join(file)).unwrap();
+    }
+    std::os::unix::fs::symlink(
+        sdk_dir.join(image).join("system.img"),
+        root.join(image).join("system.img"),
+    )
+    .unwrap();
+    fs::create_dir_all(root.join("emulator/lib")).unwrap();
+    let props = "emulator/lib/hardware-properties.ini";
+    fs::copy(sdk_dir.join(props), root.join(props)).unwrap();
+    fs::create_dir_all(root.join(".android/avd")).unwrap();
+    assert!(sdk::can_repair_tools(&root));
+    install_tools(&source, &root).unwrap();
+    let target = root.join("temporary.avd");
+    let output = sdk::sdk_command(&sdk::get_avdmanager_path(&root))
+        .env("ANDROID_HOME", &root)
+        .env("ANDROID_SDK_ROOT", &root)
+        .env("ANDROID_USER_HOME", root.join(".android"))
+        .env("ANDROID_AVD_HOME", root.join(".android/avd"))
+        .args([
+            "create",
+            "avd",
+            "-n",
+            "Ultra_Lab",
+            "-k",
+            "system-images;android-31;google_apis;arm64-v8a",
+            "-d",
+            "pixel",
+            "--path",
+        ])
+        .arg(&target)
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(fs::read_to_string(target.join("config.ini"))
+        .unwrap()
+        .contains(&format!("image.sysdir.1={image}/")));
 }
