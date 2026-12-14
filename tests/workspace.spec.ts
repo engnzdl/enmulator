@@ -113,3 +113,16 @@ test("management and offline tool states", async ({ page }) => {
   await page.getByText("Developer", { exact: true }).click();
   await expect(page.getByText("Start the device to continue.")).toBeVisible();
 });
+test("SDK setup errors leave bundled profiles visible (#10)", async ({ page }) => {
+  await page.evaluate(() => {
+    const bridge = (window as any).__TAURI_INTERNALS__;
+    const invoke = bridge.invoke;
+    bridge.invoke = (cmd: string, args: unknown) =>
+      cmd === "list_available_images_cmd"
+        ? Promise.reject("Open Workspace to install command-line tools")
+        : invoke(cmd, args);
+  });
+  await page.getByText("New device", { exact: true }).first().click();
+  await expect(page.locator(".error-msg")).toContainText("Open Workspace");
+  await expect(page.locator(".profile-card")).toContainText("Android 12");
+});

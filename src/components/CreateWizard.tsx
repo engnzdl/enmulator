@@ -154,7 +154,10 @@ export default function CreateWizard({
     setName(`${rand(adjectives)}_${rand(nouns)}`);
 
     Promise.all([
-      invoke<SystemImage[]>("list_available_images_cmd"),
+      invoke<SystemImage[]>("list_available_images_cmd").catch((e) => {
+        setError(e?.message ?? String(e));
+        return [] as SystemImage[];
+      }),
       invoke<FingerprintProfile[]>("list_profiles"),
       invoke<typeof defaults>("get_config"),
       studio("info"),

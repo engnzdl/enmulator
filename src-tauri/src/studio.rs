@@ -91,30 +91,7 @@ fn run(s: &AppState, op: &str, id: &str, v: V) -> Res<V> {
                 fs::canonicalize(v["source"].as_str().ok_or("Source required")?).map_err(error)?;
             let dest =
                 fs::canonicalize(v["dest"].as_str().ok_or("SDK root required")?).map_err(error)?;
-            let tools = dest.join("cmdline-tools");
-            let suffix = if cfg!(windows) { ".bat" } else { "" };
-            for name in ["sdkmanager", "avdmanager"] {
-                if !source.join("bin").join(format!("{name}{suffix}")).is_file() {
-                    return Err(
-                        "Choose the extracted command-line tools folder containing bin and lib"
-                            .into(),
-                    );
-                }
-            }
-            if !source.join("lib").is_dir()
-                || tools.starts_with(&source)
-                || tools.join("latest").exists()
-            {
-                return Err("Invalid or existing SDK destination".into());
-            }
-            fs::create_dir_all(&tools).map_err(error)?;
-            let temp = tempfile::tempdir_in(&tools).map_err(error)?;
-            for file in lib::files(&source, true)? {
-                let target = temp.path().join(file.strip_prefix(&source).map_err(error)?);
-                fs::create_dir_all(target.parent().unwrap()).map_err(error)?;
-                fs::copy(&file, target).map_err(error)?;
-            }
-            fs::rename(temp.path(), tools.join("latest")).map_err(error)?;
+            install_tools(&source, &dest)?;
             return Ok(json!("SDK ready"));
         }
         "cancel" => {
@@ -133,7 +110,7 @@ fn run(s: &AppState, op: &str, id: &str, v: V) -> Res<V> {
         "info" => {
             let sdk = s.sdk().unwrap_or_default();
             return Ok(
-                json!({"abi":config::native_abi(),"api":api_server::running(),"adb":sdk::get_adb_path(&sdk).is_file(),"sdk":sdk::get_sdkmanager_path(&sdk).is_file(),"emulator":sdk::get_emulator_path(&sdk).is_file(),"free":fs2::available_space(&store.devices_dir).map_err(error)?,"library":store.devices_dir,"signed":option_env!("ENMULATOR_UPDATE_KEY").is_some_and(|k|!k.trim().is_empty())}),
+                json!({"abi":config::native_abi(),"api":api_server::running(),"adb":sdk::get_adb_path(&sdk).is_file(),"sdk":sdk::check_sdk_tools(&sdk).is_ok(),"emulator":sdk::get_emulator_path(&sdk).is_file(),"free":fs2::available_space(&store.devices_dir).map_err(error)?,"library":store.devices_dir,"signed":option_env!("ENMULATOR_UPDATE_KEY").is_some_and(|k|!k.trim().is_empty())}),
             );
         }
         "gallery" => {
@@ -343,5 +320,124 @@ fn run(s: &AppState, op: &str, id: &str, v: V) -> Res<V> {
             )?))
         }
         _ => Err("Unknown tool".into()),
+    }
+}
+
+fn install_tools(source: &std::path::Path, dest: &std::path::Path) -> Res<()> {
+    let tools = dest.join("cmdline-tools");
+    let suffix = if cfg!(windows) { ".bat" } else { "" };
+    for name in ["sdkmanager", "avdmanager"] {
+        if !source.join("bin").join(format!("{name}{suffix}")).is_file() {
+            return Err(
+                "Choose the extracted command-line tools folder containing bin and lib".into(),
+            );
+        }
+    }
+    if !source.join("lib").is_dir()
+        || (tools != source && tools.starts_with(source))
+        || tools.join("latest").exists()
+    {
+        return Err("Invalid or existing SDK destination".into());
+    }
+    // Enumerate the archive before staging inside it when source == tools.
+    let mut files = Vec::new();
+    for folder in ["bin", "lib"] {
+        let path = source.join(folder);
+        if path.is_symlink() {
+            return Err("Expected a regular tools folder".into());
+        }
+        files.extend(lib::files(&path, true)?);
+    }
+    for name in ["NOTICE.txt", "source.properties"] {
+        let path = source.join(name);
+        if path.is_file() && !path.is_symlink() {
+            files.push(path);
+        }
+    }
+    fs::create_dir_all(&tools).map_err(error)?;
+    let temp = tempfile::tempdir_in(&tools).map_err(error)?;
+    for file in files {
+        let target = temp.path().join(file.strip_prefix(source).map_err(error)?);
+        fs::create_dir_all(target.parent().unwrap()).map_err(error)?;
+        fs::copy(&file, target).map_err(error)?;
+    }
+    for name in ["sdkmanager", "avdmanager"] {
+        if !temp
+            .path()
+            .join("bin")
+            .join(format!("{name}{suffix}"))
+            .is_file()
+        {
+            return Err("Incomplete command-line tools archive".into());
+        }
+    }
+    fs::rename(temp.path(), tools.join("latest")).map_err(error)?;
+
+    Ok(())
+}
+
+#[test]
+fn install_flat_tools_inside_sdk_without_overwriting_originals() {
+    let root = tempfile::tempdir().unwrap();
+    let source = root.path().join("cmdline-tools");
+    for folder in ["bin", "lib"] {
+        fs::create_dir_all(source.join(folder)).unwrap();
+    }
+    let suffix = if cfg!(windows) { ".bat" } else { "" };
+    for name in ["sdkmanager", "avdmanager"] {
+        fs::write(source.join(format!("bin/{name}{suffix}")), "fixture").unwrap();
+    }
+    fs::write(source.join("lib/test.jar"), "original").unwrap();
+    fs::write(source.join("source.properties"), "metadata").unwrap();
+    fs::write(source.join("unrelated"), "skip").unwrap();
+    assert!(sdk::check_sdk_tools(root.path())
+        .unwrap_err()
+        .contains("Workspace"));
+    install_tools(&source, root.path()).unwrap();
+    sdk::check_sdk_tools(root.path()).unwrap();
+    assert!(source.join("latest/source.properties").is_file());
+    assert!(!source.join("latest/unrelated").exists());
+    fs::write(source.join("lib/test.jar"), "changed").unwrap();
+    assert!(install_tools(&source, root.path()).is_err());
+    assert_eq!(
+        fs::read_to_string(source.join("latest/lib/test.jar")).unwrap(),
+        "original"
+    );
+}
+
+#[cfg(test)]
+#[test]
+#[ignore = "Requires Android SDK command-line tools and Java"]
+fn check_real_unpacked_sdk() {
+    let root = tempfile::tempdir().unwrap();
+    let source = root.path().join("cmdline-tools");
+    let sdk_dir = sdk::detect_sdk().unwrap();
+    let archive = sdk_dir.join("cmdline-tools/latest");
+    for file in lib::files(&archive, true).unwrap() {
+        let dest = source.join(file.strip_prefix(&archive).unwrap());
+        fs::create_dir_all(dest.parent().unwrap()).unwrap();
+        fs::copy(file, dest).unwrap();
+    }
+    install_tools(&source, root.path()).unwrap();
+    for (tool, args) in [
+        (sdk::get_sdkmanager_path(root.path()), vec!["--version"]),
+        (
+            sdk::get_avdmanager_path(root.path()),
+            vec!["list", "device"],
+        ),
+    ] {
+        let output = sdk::sdk_command(&tool)
+            .env("ANDROID_HOME", root.path())
+            .env("ANDROID_SDK_ROOT", root.path())
+            .env("ANDROID_USER_HOME", root.path().join(".android"))
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert!(!output.stdout.is_empty());
     }
 }

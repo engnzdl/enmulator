@@ -140,15 +140,18 @@ pub fn get_sdkmanager_path(sdk: &std::path::Path) -> PathBuf {
 pub fn check_sdk_tools(sdk: &std::path::Path) -> Result<(), String> {
     let sm = get_sdkmanager_path(sdk);
     let avd = get_avdmanager_path(sdk);
-    if !sm.exists() || !avd.exists() {
+    if !sm.is_file() || !avd.is_file() {
+        let tools = sdk.join("cmdline-tools");
+        let flat = tools.join("bin");
+        if flat.join(sdkmanager_bin()).is_file() && flat.join(avdmanager_bin()).is_file() {
+            return Err(format!(
+                "Open Workspace → Install command-line tools from folder. Select {} as the source and {} as the SDK root.",
+                tools.display(), sdk.display()
+            ));
+        }
         return Err(format!(
-            "Android SDK Command-line Tools not found.\n\n\
-            Install them via Android Studio:\n\
-            SDK Manager → SDK Tools → \"Android SDK Command-line Tools\"\n\n\
-            Or download from:\n\
-            https://developer.android.com/studio#command-line-tools-only\n\n\
-            Expected at: {}/cmdline-tools/latest/bin/",
-            sdk.to_string_lossy()
+            "Android SDK Command-line Tools missing. In Workspace, install the extracted folder containing bin and lib into {}. Expected sdkmanager and avdmanager in {}.",
+            sdk.display(), tools.join("latest/bin").display()
         ));
     }
     Ok(())
