@@ -2,7 +2,7 @@
 
 All notable changes to Enmulator.
 
-## 1.0.0 — 2026-12-14 (release candidate)
+## 1.0.0 — 2026-12-14
 
 - Import legacy devices into a locked SQLite library. Preserve the original file and report migration failures.
 - Share lifecycle operations across desktop, batch and REST. Track boot readiness, reconnect AVDs and reuse free ports.

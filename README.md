@@ -12,7 +12,7 @@
 
 <h1 align="center">Enmulator</h1>
 
-**1.0.0 release candidate · 2026-12-14** — [Migration, usage, validation and packaging](V1.md) · [OpenAPI](openapi.json). Download links refer to the latest published release.
+**1.0.0 · 2026-12-14** — [Migration, usage, validation and packaging](V1.md) · [OpenAPI](openapi.json). Download links refer to the latest published release.
 
 <p align="center"><strong>Cross-Platform Android Emulator Manager</strong></p>
 
@@ -25,7 +25,7 @@
 
 <p align="center">
   <a href="screenshots/1-main.png"><img src="screenshots/1-main.png" alt="Running device overview with CPU and memory usage" width="100%"></a>
-  <br><em>Enmulator 1.0.0 release candidate with sample devices and SDK data.</em>
+  <br><em>Enmulator 1.0.0 with sample devices and SDK data.</em>
 </p>
 <p align="center">
   <a href="screenshots/2-create-device-step-1.png"><img src="screenshots/2-create-device-step-1.png" alt="Selecting a Pixel 8 Pro profile" width="49%"></a>
@@ -460,7 +460,7 @@ cargo build --manifest-path src-tauri/Cargo.toml  # Rust
 
 ## Changelog
 
-### v1.0.0 (release candidate, 2026-12-14)
+### v1.0.0 (2026-12-14)
 
 See [the release guide](V1.md).
 
